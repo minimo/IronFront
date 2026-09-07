@@ -32,6 +32,8 @@ export function readGamepads(): readonly (PadSnapshot | null)[] {
 export class ControllerInput {
   private active: string | null = null;
   private previous = { confirm: false, pause: false, left: false, right: false };
+  private focused = true;
+  blur() { this.focused = false; }
   private blockedJump = false;
   private blockedGrenade = false;
 
@@ -53,13 +55,14 @@ export class ControllerInput {
     };
     const buttons = { confirm: down(0), pause: down(9), left: raw.left, right: raw.right };
     // A held button on connect/focus return must not deploy or unpause the game.
-    const edge = (action: keyof typeof buttons) => focused && !changed && buttons[action] && !this.previous[action];
+    const edge = (action: keyof typeof buttons) => focused && this.focused && !changed && buttons[action] && !this.previous[action];
     const frame: ControllerFrame = {
       controls: neutral(), name: pad?.id ?? null,
       unsupported: !pad && pads.some(pad => pad?.connected), disconnected,
       confirm: edge('confirm'), pause: edge('pause'), menuLeft: edge('left'), menuRight: edge('right'),
     };
     this.previous = buttons;
+    this.focused = focused;
     this.blockedJump = raw.jump && (this.blockedJump || !playing || !focused || changed);
     this.blockedGrenade = raw.grenade && (this.blockedGrenade || !playing || !focused || changed);
     if (playing && focused && !disconnected) {

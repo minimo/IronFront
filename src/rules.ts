@@ -17,7 +17,7 @@ export function blastDamage(distance: number, radius = 180): number {
   return distance <= radius ? Math.round(12 + (1 - distance / radius) * 18) : 0;
 }
 export function scoreFor(kind: string): number {
-  return kind === 'boss' ? 10000 : kind === 'heavy' ? 500 : kind === 'drone' ? 350 : 200;
+  return kind === 'boss' || kind === 'overseer' ? 10000 : kind === 'heavy' ? 500 : kind === 'drone' || kind === 'wasp' ? 350 : kind === 'stalker' ? 300 : 200;
 }
 export function canJump(grounded: boolean, now: number, lastGrounded: number): boolean {
   return grounded || now - lastGrounded < 110;

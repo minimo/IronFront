@@ -85,7 +85,8 @@ export class EnemyAnimation {
 
   update(delta: number) {
     const body = this.sprite.body as Phaser.Physics.Arcade.Body;
-    this.grounded = (body.blocked.down || body.touching.down) && body.velocity.y >= 0;
+    // The tank enters at ground height before it reaches the physical floor.
+    this.grounded = (body.blocked.down || body.touching.down || (this.kind === 'boss' && !body.allowGravity)) && body.velocity.y >= 0;
     const velocity = body.velocity.x;
     this.walking = this.grounded && Math.abs(velocity) > 1
       && !(velocity < 0 ? body.blocked.left : body.blocked.right);
