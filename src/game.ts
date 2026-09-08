@@ -4,16 +4,18 @@ import { ControllerInput, readGamepads, type ControllerFrame } from './gamepad';
 import { createCharacterTextures, CharacterAnimation } from './character-animation';
 import { createEnemyTextures, EnemyAnimation } from './enemy-animation';
 import { createFoundryTextures, FoundryEnemyAnimation } from './foundry-art';
-import { STAGES, isBoss, isFlying, isFoundryEnemy, overseerAttack, strikeTiming, type StageId, type StageEnemyKind as EnemyKind } from './stages';
+import { createCitadelTextures, CitadelEnemyAnimation } from './citadel-art';
+import { createCoreTextures, CoreEnemyAnimation } from './core-art';
+import { STAGES, stageEncounters, nemesisAttack, isCitadelEnemy, nextStageId, bastionAttack, beamSpec, mortarVelocity, isBoss, isFlying, isFoundryEnemy, overseerAttack, strikeTiming, type StageId, type StageEnemyKind as EnemyKind } from './stages';
 import { GrenadeThrow } from './grenade-throw';
 import { Crouch, crouchBody, CRAWL_SPEED } from './crouch';
 import { DownDoubleTap } from './down-double-tap';
 import { BossDestruction } from './boss-destruction';
-import { LEVEL_WIDTH, GROUND_Y, BOSS_TRIGGER, MAX_HEALTH, tuning, progressAt, blastDamage, scoreFor, canJump } from './rules';
+import { GROUND_Y, MAX_HEALTH, tuning, progressAt, blastDamage, scoreFor, canJump } from './rules';
 import type { Difficulty } from './rules';
 
 export type GameStatus = 'loading' | 'menu' | 'playing' | 'paused' | 'cleared' | 'won' | 'lost';
-interface Hud { stage: StageId; health: number; score: number; grenades: number; ammo: number; progress: number; bossHealth: number | null }
+interface Hud { stage: StageId; bossTitle: string; encounter: number; health: number; score: number; grenades: number; ammo: number; progress: number; bossHealth: number | null }
 interface Callbacks {
   onReady: () => void;
   onController: (frame: ControllerFrame) => void;
@@ -26,7 +28,7 @@ type Sprite = Phaser.Physics.Arcade.Sprite;
 function overlaps(a: Phaser.Physics.Arcade.Body, b: Phaser.Physics.Arcade.Body) {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
-type Enemy = { sprite: Sprite; visuals: EnemyAnimation | FoundryEnemyAnimation; kind: EnemyKind; hp: number; maxHp: number; fireAt: number; originX: number; originY: number; phase: number; attackTurn: number; active: boolean };
+type Enemy = { sprite: Sprite; visuals: EnemyAnimation | FoundryEnemyAnimation | CitadelEnemyAnimation | CoreEnemyAnimation; kind: EnemyKind; hp: number; maxHp: number; fireAt: number; originX: number; originY: number; phase: number; attackTurn: number; active: boolean };
 type Projectile = { sprite: Sprite; damage: number; expires: number; grenade?: boolean; owner: 'player' | 'enemy' };
 type Pickup = { sprite: Sprite; kind: 'heavy' | 'health' | 'grenade' };
 
@@ -51,7 +53,12 @@ export function bootGame(callbacks: Callbacks) {
     scenery!: Phaser.GameObjects.Container;
     atmosphere!: Phaser.GameObjects.Rectangle;
     strikes: { x: number; starts: number; ends: number; visual: Phaser.GameObjects.Rectangle }[] = [];
+    snow!: Phaser.GameObjects.TileSprite;
+    beams: { y: number; height: number; starts: number; ends: number; visual: Phaser.GameObjects.Rectangle }[] = [];
+    encounterIndex = 0;
     get stage() { return STAGES[this.stageId]; }
+    get levelWidth() { return this.stage.width; }
+    get encounter() { return stageEncounters(this.stageId)[this.encounterIndex]; }
     health = MAX_HEALTH;
     score = 0;
     ammo = 0;
@@ -112,10 +119,13 @@ export function bootGame(callbacks: Callbacks) {
       createEnemyTextures(this);
       this.makeTextures();
       createFoundryTextures(this);
-      this.physics.world.setBounds(0, 0, LEVEL_WIDTH, 620);
+      createCitadelTextures(this);
+      createCoreTextures(this);
+      this.physics.world.setBounds(0, 0, this.levelWidth, 620);
       this.background = this.add.tileSprite(480, 270, 960, 540, 'harbor-loop').setScrollFactor(0).setDepth(-10);
       this.background.setTileScale(0.64).setTint(0xc9c4aa);
       this.atmosphere = this.add.rectangle(480, 270, 960, 540, 0x163c42, 0.13).setScrollFactor(0).setDepth(-9);
+      this.snow = this.add.tileSprite(480, 270, 960, 540, 'citadel-snow').setScrollFactor(0).setDepth(4).setAlpha(0.45).setVisible(false);
       this.floor = this.physics.add.staticGroup();
       this.enemyBodies = this.physics.add.group();
       this.grenadeBodies = this.physics.add.group();
@@ -133,7 +143,7 @@ export function bootGame(callbacks: Callbacks) {
       this.events.on('postupdate', this.syncEnemyVisuals, this);
       this.player.setCollideWorldBounds(true);
       this.physics.add.collider(this.player, this.floor);
-      this.cameras.main.setBounds(0, 0, LEVEL_WIDTH, 540);
+      this.cameras.main.setBounds(0, 0, this.levelWidth, 540);
       this.cameras.main.startFollow(this.player, true, 0.075, 0.075, -180, 0);
       this.cameras.main.setDeadzone(60, 540);
       this.keys = this.input.keyboard!.addKeys('A,D,W,S,LEFT,RIGHT,UP,DOWN,C,J,Z,K,X') as Record<string, Phaser.Input.Keyboard.Key>;
@@ -227,15 +237,19 @@ export function bootGame(callbacks: Callbacks) {
     buildStage() {
       this.floor.clear(true, true);
       this.scenery.removeAll(true);
+      this.physics.world.setBounds(0, 0, this.levelWidth, 620);
+      const core = this.stageId === 4;
       const foundry = this.stageId === 2;
-      this.background.setTexture(foundry ? 'foundry-background' : 'harbor-loop')
-        .setTileScale(foundry ? 1 : 0.64).setTint(foundry ? 0xffffff : 0xc9c4aa);
-      this.atmosphere.setFillStyle(foundry ? 0x85391e : 0x163c42, foundry ? 0.06 : 0.13);
-      for (let x = 0; x < LEVEL_WIDTH; x += 128) this.floor.create(x + 64, GROUND_Y + 32, foundry ? 'foundry-ground' : 'ground');
+      const citadel = this.stageId === 3;
+      this.snow.setVisible(citadel).setTilePosition(0, 0);
+      this.background.setTexture(core ? 'core-background' : citadel ? 'citadel-background' : foundry ? 'foundry-background' : 'harbor-loop')
+        .setTileScale(this.stageId > 1 ? 1 : 0.64).setTint(this.stageId > 1 ? 0xffffff : 0xc9c4aa);
+      this.atmosphere.setFillStyle(core ? 0x9a4754 : citadel ? 0x6da5d5 : foundry ? 0x85391e : 0x163c42, this.stageId > 1 ? 0.06 : 0.13);
+      for (let x = 0; x < this.levelWidth; x += 128) this.floor.create(x + 64, GROUND_Y + 32, core ? 'core-ground' : citadel ? 'citadel-ground' : foundry ? 'foundry-ground' : 'ground');
       for (const [x, y, width] of this.stage.platforms) {
-        const platform = this.floor.create(x, y, foundry ? 'foundry-platform' : 'platform') as Phaser.Physics.Arcade.Image;
+        const platform = this.floor.create(x, y, core ? 'core-platform' : citadel ? 'citadel-platform' : foundry ? 'foundry-platform' : 'platform') as Phaser.Physics.Arcade.Image;
         platform.setDisplaySize(width, 24).refreshBody();
-        if (foundry) {
+        if (foundry || citadel || core) {
           for (const dx of [-width / 2 + 12, width / 2 - 12]) {
             this.scenery.add(this.add.rectangle(x + dx, y + (GROUND_Y - y) / 2, 9, GROUND_Y - y, 0x485160));
           }
@@ -243,8 +257,21 @@ export function bootGame(callbacks: Callbacks) {
           for (let dx = -width / 2; dx <= width / 2; dx += 32) this.scenery.add(this.add.rectangle(x + dx, y - 20, 3, 35, 0x596574));
         } else this.scenery.add(this.add.tileSprite(x, y + 12 + (GROUND_Y - y - 12) / 2, width - 18, GROUND_Y - y - 12, 'container').setAlpha(0.9));
       }
-      for (let x = 320; x < LEVEL_WIDTH; x += 570) {
-        if (foundry) {
+      for (let x = 320; x < this.levelWidth; x += 570) {
+        if (core) {
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 44, 72, 88, 0x363143));
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 48, 49, 57, 0x191f30));
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 48, 12, 45, 0xf0a16d));
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 86, 70, 5, 0xb69789));
+        } else if (citadel) {
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 40, 80, 80, 0x354e61));
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 78, 88, 7, 0xd6e7eb));
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 38, 58, 54, 0x172f42));
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 50, 40, 4, 0x8aaac0));
+          this.scenery.add(this.add.rectangle(x, GROUND_Y - 30, 26, 5, 0xc3a8df));
+          this.scenery.add(this.add.rectangle(x + 25, GROUND_Y - 136, 4, 105, 0x839fac));
+          this.scenery.add(this.add.rectangle(x + 25, GROUND_Y - 182, 10, 5, 0xe5b891));
+        } else if (foundry) {
           this.scenery.add(this.add.rectangle(x, GROUND_Y - 58, 90, 116, 0x252c3a));
           this.scenery.add(this.add.rectangle(x, GROUND_Y - 54, 68, 78, 0x9f4930));
           this.scenery.add(this.add.rectangle(x, GROUND_Y - 46, 50, 58, 0xef9a49));
@@ -252,32 +279,37 @@ export function bootGame(callbacks: Callbacks) {
         } else this.scenery.add(this.add.image(x, GROUND_Y - 25, 'crate'));
         this.scenery.add(this.add.text(x - 24, GROUND_Y + 32, String(Math.floor(x / 570) + 1).padStart(2, '0'), { fontFamily: 'monospace', fontSize: '12px', color: '#89939e' }));
       }
-      this.scenery.add(this.add.text(5450, 210, foundry ? 'REACTOR CONTROL / 02' : 'RESTRICTED AREA', { fontFamily: 'monospace', fontSize: '18px', color: '#e2b26e', backgroundColor: '#1e3035', padding: { x: 16, y: 10 } }));
+      for (const [index, encounter] of stageEncounters(this.stageId).entries()) {
+        const sign = core ? `${encounter.final ? 'FINAL CORE' : 'DEFENSE GATE 0' + (index + 1)} / ${encounter.name}` : citadel ? 'COMMAND UPLINK / 03' : foundry ? 'REACTOR CONTROL / 02' : 'RESTRICTED AREA';
+        this.scenery.add(this.add.text(encounter.left + 90, 210, sign, { fontFamily: 'monospace', fontSize: '18px', color: '#e2b26e', backgroundColor: '#1e3035', padding: { x: 16, y: 10 } }));
+      }
     }
 
     clearStrikes() {
       this.strikes.forEach(strike => strike.visual.destroy());
       this.strikes = [];
+      this.beams.forEach(beam => beam.visual.destroy()); this.beams = [];
     }
 
     previewStage(stageId: StageId) {
       if (status !== 'menu') return;
-      this.stageId = stageId;
+      this.stageId = stageId; this.encounterIndex = 0;
       this.buildStage();
       this.enemies.forEach(enemy => enemy.sprite.destroy()); this.enemies = [];
       this.stage.enemies.slice(0, 2).forEach(([x, y, kind]) => this.spawnEnemy(x, y, kind));
     }
 
     nextStage() {
-      if (status !== 'cleared' || this.stageId !== 1) return;
-      this.start(this.difficulty, 2, { score: this.score, kills: this.kills });
+      const next = nextStageId(this.stageId);
+      if (status !== 'cleared' || next === null) return;
+      this.start(this.difficulty, next, { score: this.score, kills: this.kills });
     }
 
     start(difficulty: Difficulty, stageId: StageId = this.stageId, carry?: { score: number; kills: number }) {
       if (this.failed || !this.player) return;
       audio.unlock();
       this.difficulty = difficulty;
-      this.stageId = stageId;
+      this.stageId = stageId; this.encounterIndex = 0;
       this.clearStrikes();
       this.buildStage();
       this.enemies.forEach(e => e.sprite.destroy());
@@ -299,7 +331,7 @@ export function bootGame(callbacks: Callbacks) {
       this.player.setPosition(170, 420).setVelocity(0, 0).setAlpha(1).clearTint().setFlipX(false).setTexture('atlas', 'hero');
       this.player.setScale(0.17); this.player.body!.setSize(190, 420).setOffset(95, 65);
       this.crouch.reset(); this.downDoubleTap.cancel(); this.playerVisuals.reset(); this.syncPlayerVisuals();
-      this.cameras.main.setBounds(0, 0, LEVEL_WIDTH, 540).setScroll(0, 0);
+      this.cameras.main.setBounds(0, 0, this.levelWidth, 540).setScroll(0, 0);
       this.cameras.main.resetFX();
       this.cameras.main.startFollow(this.player, true, 0.075, 0.075, -180, 0);
       this.background.tilePositionX = 0;
@@ -331,10 +363,17 @@ export function bootGame(callbacks: Callbacks) {
     message(text: string, duration = 1500) { callbacks.onMessage(text); this.messageUntil = this.now + duration; }
 
     spawnEnemy(x: number, y: number, kind: EnemyKind) {
-      const scale = kind === 'overseer' ? 0.9 : isFoundryEnemy(kind) ? 0.8 : kind === 'boss' ? 0.43 : kind === 'drone' ? 0.16 : kind === 'heavy' ? 0.18 : 0.17;
-      const sprite = this.physics.add.sprite(x, y, isFoundryEnemy(kind) ? `machine-${kind}` : 'atlas', isFoundryEnemy(kind) ? undefined : kind).setScale(scale).setDepth(3);
+      const scale = kind === 'nemesis' ? 1 : isCitadelEnemy(kind) ? (kind === 'bastion' ? 1 : 0.9) : kind === 'overseer' ? 0.9 : isFoundryEnemy(kind) ? 0.8 : kind === 'boss' ? 0.43 : kind === 'drone' ? 0.16 : kind === 'heavy' ? 0.18 : 0.17;
+      const sprite = this.physics.add.sprite(x, y, kind === 'nemesis' ? 'core-nemesis' : isCitadelEnemy(kind) ? `citadel-${kind}` : isFoundryEnemy(kind) ? `machine-${kind}` : 'atlas', kind === 'nemesis' || isFoundryEnemy(kind) || isCitadelEnemy(kind) ? undefined : kind).setScale(scale).setDepth(3);
       const body = sprite.body as Phaser.Physics.Arcade.Body;
-      if (isFoundryEnemy(kind)) {
+      if (kind === 'nemesis') {
+        body.setSize(250, 235).setOffset(25, 24).setAllowGravity(false);
+      } else if (isCitadelEnemy(kind)) {
+        if (kind === 'bastion') body.setSize(286, 206).setOffset(17, 10);
+        else if (kind === 'mortar') body.setSize(94, 74).setOffset(9, 10);
+        else body.setSize(103, 43).setOffset(8, 13);
+        if (isFlying(kind)) body.setAllowGravity(false); else this.enemyBodies.add(sprite);
+      } else if (isFoundryEnemy(kind)) {
         body.setSize(kind === 'overseer' ? 278 : 92, kind === 'overseer' ? 150 : kind === 'wasp' ? 48 : 54).setOffset(kind === 'overseer' ? 21 : 10, kind === 'overseer' ? 12 : 8);
         if (isFlying(kind)) body.setAllowGravity(false); else this.enemyBodies.add(sprite);
       } else if (kind === 'drone') { body.setAllowGravity(false); body.setSize(330, 240).setOffset(100, 85); }
@@ -342,9 +381,9 @@ export function bootGame(callbacks: Callbacks) {
         body.setSize(kind === 'boss' ? 495 : 215, kind === 'boss' ? 280 : 425).setOffset(kind === 'boss' ? 145 : 150, kind === 'boss' ? 180 : 65);
         this.enemyBodies.add(sprite);
       }
-      const hp = kind === 'overseer' ? (this.difficulty === 'easy' ? 115 : 165) : kind === 'stalker' ? 7 : kind === 'wasp' ? 6 : kind === 'boss' ? tuning(this.difficulty).bossHealth : kind === 'heavy' ? 12 : kind === 'drone' ? 5 : 4;
+      const hp = kind === 'nemesis' ? (this.difficulty === 'easy' ? 180 : 250) : kind === 'bastion' ? (this.difficulty === 'easy' ? 140 : 195) : kind === 'mortar' ? 9 : kind === 'skimmer' ? 6 : kind === 'overseer' ? (this.difficulty === 'easy' ? 115 : 165) : kind === 'stalker' ? 7 : kind === 'wasp' ? 6 : kind === 'boss' ? tuning(this.difficulty).bossHealth : kind === 'heavy' ? 12 : kind === 'drone' ? 5 : 4;
       sprite.setFlipX(this.player.x > x);
-      const visuals = isFoundryEnemy(kind) ? new FoundryEnemyAnimation(this, sprite, kind) : new EnemyAnimation(this, sprite, kind);
+      const visuals = kind === 'nemesis' ? new CoreEnemyAnimation(this, sprite) : isCitadelEnemy(kind) ? new CitadelEnemyAnimation(this, sprite, kind) : isFoundryEnemy(kind) ? new FoundryEnemyAnimation(this, sprite, kind) : new EnemyAnimation(this, sprite, kind);
       const enemy: Enemy = { sprite, visuals, kind, hp, maxHp: hp, fireAt: this.now + 900, originX: x, originY: y, phase: x / 100, attackTurn: 0, active: false };
       this.enemies.push(enemy);
       return enemy;
@@ -388,19 +427,56 @@ export function bootGame(callbacks: Callbacks) {
       audio.tone(240, 0.09, 'triangle');
     }
 
+    queueBeam(lane: 'low' | 'high', enraged: boolean) {
+      const spec = beamSpec(lane, this.difficulty, enraged);
+      const { left, right } = this.encounter;
+      const visual = this.add.rectangle((left + right) / 2, spec.y, right - left, 3, 0xf6bb85, 0.7).setDepth(5);
+      this.beams.push({ y: spec.y, height: spec.height, starts: this.now + spec.warning, ends: this.now + spec.warning + spec.active, visual });
+      this.message(lane === 'low' ? 'LOW LASER — ジャンプで回避' : 'HIGH LASER — しゃがんで回避', spec.warning);
+      audio.tone(750, 0.24, 'square', 0.025);
+    }
+
+    fireMortar(x: number, y: number, offsets: readonly number[]) {
+      for (const offset of offsets) {
+        const velocity = mortarVelocity(x, y, this.player.x + offset, this.player.y - 10, this.difficulty);
+        const shell = this.physics.add.sprite(x, y, 'citadel-shell').setDepth(5);
+        (shell.body as Phaser.Physics.Arcade.Body).setGravityY(velocity.gravity - this.physics.world.gravity.y);
+        shell.setVelocity(velocity.x, velocity.y).setAngularVelocity(150);
+        this.shots.push({ sprite: shell, damage: 1, expires: this.now + 4500, owner: 'enemy' });
+      }
+      this.fx.emitParticleAt(x, y, 8);
+      audio.tone(130, 0.2, 'triangle', 0.035, 45);
+    }
+
     enemyFire(enemy: Enemy) {
       const { kind, visuals } = enemy;
       visuals.fire(this.now);
       visuals.sync(this.now);
       const { x, y } = visuals.muzzle();
       const angle = Phaser.Math.Angle.Between(x, y, this.player.x, this.player.y - 10);
+      if (kind === 'mortar') { this.fireMortar(x, y, [0]); return; }
+      if (kind === 'bastion') {
+        const enraged = enemy.hp <= enemy.maxHp / 2;
+        const attack = bastionAttack(enemy.attackTurn++, enraged);
+        if (attack.kind === 'mortar') this.fireMortar(x, y, attack.offsets);
+        else this.queueBeam(attack.lane, enraged);
+        return;
+      }
+      let nemesisVolley = 5;
+      if (kind === 'nemesis') {
+        const enraged = enemy.hp <= enemy.maxHp / 2;
+        const attack = nemesisAttack(enemy.attackTurn++, enraged);
+        if (attack.kind === 'mortar') { this.fireMortar(x, y, attack.offsets); return; }
+        if (attack.kind === 'beam') { this.queueBeam(attack.lane, enraged); return; }
+        nemesisVolley = attack.count;
+      }
       let overseerVolley = 5;
       if (kind === 'overseer') {
         const attack = overseerAttack(enemy.attackTurn++, enemy.hp <= enemy.maxHp / 2);
         if (attack.kind === 'strike') {
           const timing = strikeTiming(this.difficulty);
           for (const offset of attack.offsets) {
-            const target = Phaser.Math.Clamp(this.player.x + offset, 5405, LEVEL_WIDTH - 45);
+            const target = Phaser.Math.Clamp(this.player.x + offset, this.encounter.left + 45, this.encounter.right - 45);
             const visual = this.add.rectangle(target, GROUND_Y - 4, 64, 8, 0xff955c, 0.8).setDepth(4);
             this.strikes.push({ x: target, starts: this.now + timing.warning, ends: this.now + timing.warning + timing.active, visual });
           }
@@ -410,14 +486,14 @@ export function bootGame(callbacks: Callbacks) {
         }
         overseerVolley = attack.count;
       }
-      const count = kind === 'overseer' ? overseerVolley : kind === 'wasp' ? 3 : kind === 'boss' ? (enemy.hp < enemy.maxHp / 2 ? 5 : 3) : kind === 'heavy' ? 2 : 1;
+      const count = kind === 'nemesis' ? nemesisVolley : kind === 'overseer' ? overseerVolley : kind === 'skimmer' ? 2 : kind === 'wasp' ? 3 : kind === 'boss' ? (enemy.hp < enemy.maxHp / 2 ? 5 : 3) : kind === 'heavy' ? 2 : 1;
       for (let i = 0; i < count; i++) {
-        const bullet = this.physics.add.sprite(x, y, isFoundryEnemy(kind) ? 'plasma' : 'enemyBullet').setDepth(5);
+        const bullet = this.physics.add.sprite(x, y, kind === 'nemesis' ? 'fireball' : isCitadelEnemy(kind) ? 'citadel-shell' : isFoundryEnemy(kind) ? 'plasma' : 'enemyBullet').setDepth(5);
         (bullet.body as Phaser.Physics.Arcade.Body).setAllowGravity(false);
         const a = angle + (i - (count - 1) / 2) * 0.17;
         const speed = tuning(this.difficulty).enemyBulletSpeed * (isBoss(kind) ? 1.15 : kind === 'stalker' ? 1.25 : 1);
         bullet.setVelocity(Math.cos(a) * speed, Math.sin(a) * speed);
-        if (isBoss(kind)) bullet.setScale(1.6);
+        if (isBoss(kind)) bullet.setScale(kind === 'nemesis' ? 0.65 : 1.6);
         this.shots.push({ sprite: bullet, damage: 1, expires: this.now + 4300, owner: 'enemy' });
       }
       this.fx.emitParticleAt(x, y, 4);
@@ -467,7 +543,7 @@ export function bootGame(callbacks: Callbacks) {
       // Clear every hostile projectile immediately, including off-screen ones.
       for (const shot of this.shots) if (shot.owner === 'enemy') shot.sprite.destroy();
       this.shots = this.shots.filter(shot => shot.sprite.active);
-      for (const other of this.enemies) other.sprite.setVelocityX(0);
+      for (const other of this.enemies) other.sprite.setVelocity(0, 0);
       this.cameras.main.stopFollow();
       callbacks.onMessage(''); this.messageUntil = 0;
       this.player.setAlpha(1);
@@ -497,7 +573,7 @@ export function bootGame(callbacks: Callbacks) {
 
     updateBossDestruction(delta: number) {
       for (const event of this.bossDestruction.advance(delta)) {
-        if (event.kind === 'clear') { this.finish(this.stageId === 1 ? 'cleared' : 'won'); continue; }
+        if (event.kind === 'clear') { this.completeEncounter(); continue; }
         if (!this.boss?.sprite.active) continue;
         const { x, y, flipX } = this.boss.sprite;
         if (event.kind === 'burst') {
@@ -511,6 +587,27 @@ export function bootGame(callbacks: Callbacks) {
           this.boss.sprite.destroy();
         }
       }
+    }
+
+    completeEncounter() {
+      if (this.encounter.final) {
+        this.finish(nextStageId(this.stageId) !== null ? 'cleared' : 'won');
+        return;
+      }
+      const cleared = this.encounter;
+      this.encounterIndex++;
+      this.boss = undefined;
+      this.bossTriggered = false; this.bossEntering = false; this.bossArenaLocked = false;
+      this.bossDestruction.reset(); this.clearStrikes();
+      this.shots.forEach(shot => shot.sprite.destroy()); this.shots = [];
+      (this.player.body as Phaser.Physics.Arcade.Body).setBoundsRectangle();
+      this.cameras.main.setBounds(0, 0, this.levelWidth, 540);
+      this.cameras.main.startFollow(this.player, true, 0.075, 0.075, -180, 0);
+      this.immuneUntil = this.now + 1800;
+      for (const [offset, kind] of [[-220, 'health'], [-160, 'heavy'], [-100, 'grenade']] as const) this.spawnPickup(cleared.right + offset, GROUND_Y - 28, kind);
+      for (const enemy of this.enemies) enemy.fireAt = Math.max(enemy.fireAt, this.now + 1500);
+      this.message(`${cleared.name} DESTROYED — 補給を回収して前進`, 2200);
+      this.updateHud();
     }
 
     damagePlayer() {
@@ -529,8 +626,9 @@ export function bootGame(callbacks: Callbacks) {
     }
 
     updateHud() {
-      callbacks.onHud({ stage: this.stageId, health: this.health, score: this.score, grenades: this.grenades, ammo: this.ammo,
-        progress: status === 'won' || status === 'cleared' ? 100 : progressAt(this.player.x),
+      callbacks.onHud({ stage: this.stageId, encounter: this.encounterIndex + 1,
+        bossTitle: `${this.stageId === 4 ? this.encounter.final ? 'FINAL BOSS' : 'MID BOSS 0' + (this.encounterIndex + 1) : 'BOSS'} / ${this.encounter.name}`, health: this.health, score: this.score, grenades: this.grenades, ammo: this.ammo,
+        progress: status === 'won' || status === 'cleared' ? 100 : Math.min(99, progressAt(this.player.x, this.levelWidth)),
         bossHealth: this.boss && this.boss.hp > 0 ? this.boss.hp / this.boss.maxHp * 100 : null });
     }
 
@@ -581,6 +679,7 @@ export function bootGame(callbacks: Callbacks) {
       if (status !== 'playing') return;
       audio.music(this.now);
       this.background.tilePositionX = this.cameras.main.scrollX * 0.22;
+      if (this.stageId === 3) this.snow.setTilePosition(this.now * 0.025, -this.now * 0.035);
       const body = this.player.body as Phaser.Physics.Arcade.Body;
       const left = this.keys.A.isDown || this.keys.LEFT.isDown || touchState.left || pad.left;
       const right = this.keys.D.isDown || this.keys.RIGHT.isDown || touchState.right || pad.right;
@@ -620,22 +719,23 @@ export function bootGame(callbacks: Callbacks) {
       if (fire) this.fire();
       this.player.setAlpha(!this.bossDestruction.active && this.now < this.immuneUntil && Math.floor(this.now / 80) % 2 ? 0.4 : 1);
       if (this.player.y > 570) { this.damagePlayer(); this.player.setPosition(Math.max(170, this.player.x - 100), 370).setVelocityY(0); }
-      if (this.player.x > BOSS_TRIGGER && !this.bossTriggered) {
-        this.bossTriggered = true;
-        this.bossEntering = true;
-        // Start beyond the viewport, with the tracks already on the ground.
-        const camera = this.cameras.main;
-        const spawnX = Math.max(6210, camera.scrollX + camera.width + 160);
-        this.boss = this.spawnEnemy(spawnX, this.stageId === 2 ? 290 : GROUND_Y - (460 - 245) * 0.43, this.stage.bossKind);
+      if (this.player.x > this.encounter.trigger && !this.bossTriggered) {
+        this.bossTriggered = true; this.bossEntering = true;
+        const encounter = this.encounter;
+        const spawnX = Math.max(encounter.right - 190, this.cameras.main.scrollX + this.cameras.main.width + 160);
+        const y = encounter.kind === 'overseer' || encounter.kind === 'nemesis' ? 290 : encounter.kind === 'bastion' ? GROUND_Y - 106 : GROUND_Y - (460 - 245) * 0.43;
+        this.boss = this.spawnEnemy(spawnX, y, encounter.kind);
+        this.boss.hp = this.boss.maxHp = Math.round(this.boss.maxHp * encounter.healthScale);
         (this.boss.sprite.body as Phaser.Physics.Arcade.Body).setAllowGravity(false);
-        this.message(`WARNING — ${this.stage.bossName} APPROACHING`, 2500);
+        // Close the exit immediately, without moving the camera or player.
+        body.setBoundsRectangle(new Phaser.Geom.Rectangle(0, 0, encounter.right, 620));
+        this.message(`${encounter.final ? 'WARNING' : 'MID BOSS'} — ${encounter.name} APPROACHING`, 2500);
       }
-      // Keep normal follow until the camera and the whole player body have
-      // entered. Applying these bounds then cannot move either of them.
-      if (this.bossTriggered && !this.bossArenaLocked && this.cameras.main.scrollX >= 5360 && body.left >= 5360) {
+      // Lock the left edge only once both the camera and the player have entered.
+      if (this.bossTriggered && !this.bossArenaLocked && this.cameras.main.scrollX >= this.encounter.left && body.left >= this.encounter.left) {
         this.bossArenaLocked = true;
-        this.cameras.main.setBounds(5360, 0, LEVEL_WIDTH - 5360, 540);
-        body.setBoundsRectangle(new Phaser.Geom.Rectangle(5360, 0, LEVEL_WIDTH - 5360, 620));
+        this.cameras.main.setBounds(this.encounter.left, 0, this.encounter.right - this.encounter.left, 540);
+        body.setBoundsRectangle(new Phaser.Geom.Rectangle(this.encounter.left, 0, this.encounter.right - this.encounter.left, 620));
       }
       const sector = this.player.x > 2700 ? 2 : 1;
       if (sector === 2 && this.checkpoint < 2) { this.checkpoint = 2; if (!this.bossTriggered) this.message(`SECTOR 02 — ${this.stage.sector}`); }
@@ -645,36 +745,54 @@ export function bootGame(callbacks: Callbacks) {
         if (this.bossDestruction.active) { enemy.visuals.update(delta); continue; }
         const e = enemy.sprite;
         const distance = Math.abs(this.player.x - e.x);
-        if (distance > 800 && !isBoss(enemy.kind)) { e.setVelocityX(0); enemy.visuals.update(delta); continue; }
+        if (!isBoss(enemy.kind) && (distance > 800 || (this.bossTriggered && (e.x < this.encounter.left || e.x > this.encounter.right)))) {
+          e.setVelocityX(0);
+          if (isFlying(enemy.kind)) e.setVelocityY(0);
+          enemy.visuals.update(delta); continue;
+        }
         enemy.active = true;
         e.setFlipX(this.player.x > e.x);
-        if (enemy.kind === 'drone' || enemy.kind === 'wasp') {
+        if (enemy.kind === 'skimmer') {
+          e.setVelocityX(Math.cos(this.now / 720 + enemy.phase) * 110);
+          e.setVelocityY((enemy.originY + Math.sin(this.now / 950 + enemy.phase) * 48 - e.y) * 4);
+        } else if (enemy.kind === 'drone' || enemy.kind === 'wasp') {
           e.setY(enemy.originY + Math.sin(this.now / 500 + enemy.phase) * 35);
           e.setVelocityX(Math.sin(this.now / 950 + enemy.phase) * 45);
         } else if (isBoss(enemy.kind)) {
           if (this.bossEntering) {
             e.setFlipX(false);
-            if (e.x > 6051) {
-              e.setVelocityX(-Math.min(150, (e.x - 6050) * 1000 / Math.max(delta, 1)));
+            if (e.x > this.encounter.right - 349) {
+              e.setVelocityX(-Math.min(150, (e.x - (this.encounter.right - 350)) * 1000 / Math.max(delta, 1)));
               enemy.visuals.update(delta);
               continue;
             }
             this.bossEntering = false;
-            (e.body as Phaser.Physics.Arcade.Body).setAllowGravity(enemy.kind === 'boss');
+            (e.body as Phaser.Physics.Arcade.Body).setAllowGravity(!isFlying(enemy.kind));
             enemy.fireAt = this.now + 900;
           }
+          if (enemy.kind === 'nemesis') e.setVelocityY((305 + Math.sin(this.now / 1300) * 40 - e.y) * 3);
           if (enemy.kind === 'overseer') e.setVelocityY((310 + Math.sin(this.now / 1100) * 58 - e.y) * 3);
-          e.setVelocityX(Math.sin(this.now / 1000) * (enemy.kind === 'overseer' ? 65 : 40));
-          e.x = Phaser.Math.Clamp(e.x, 5800, 6210);
-        } else e.setVelocityX(distance > (enemy.kind === 'stalker' ? 155 : 310) && distance < 650 ? Math.sign(this.player.x - e.x) * (enemy.kind === 'stalker' ? 92 : enemy.kind === 'heavy' ? 28 : 47) : 0);
+          e.setVelocityX(Math.sin(this.now / 1000) * (enemy.kind === 'overseer' ? 65 : enemy.kind === 'bastion' ? 25 : 40));
+          e.x = Phaser.Math.Clamp(e.x, this.encounter.left + 440, this.encounter.right - 190);
+        } else e.setVelocityX(distance > (enemy.kind === 'stalker' ? 155 : 310) && distance < 650 ? Math.sign(this.player.x - e.x) * (enemy.kind === 'stalker' ? 92 : enemy.kind === 'mortar' ? 33 : enemy.kind === 'heavy' ? 28 : 47) : 0);
         enemy.visuals.update(delta);
         if (distance < 680 && this.now > enemy.fireAt) {
-          enemy.fireAt = this.now + tuning(this.difficulty).enemyFireDelay * (enemy.kind === 'overseer' ? 1.4 : enemy.kind === 'boss' ? 0.72 : enemy.kind === 'wasp' ? 1.2 : 1) + enemy.phase * 3;
+          enemy.fireAt = this.now + tuning(this.difficulty).enemyFireDelay * (enemy.kind === 'nemesis' ? (enemy.hp <= enemy.maxHp / 2 ? 1.5 : 1.7) : enemy.kind === 'bastion' ? (enemy.hp <= enemy.maxHp / 2 ? 1.5 : 1.8) : enemy.kind === 'mortar' ? 1.6 : enemy.kind === 'skimmer' ? 1.1 : enemy.kind === 'overseer' ? 1.4 : enemy.kind === 'boss' ? 0.72 : enemy.kind === 'wasp' ? 1.2 : 1) + enemy.phase * 3;
           this.enemyFire(enemy);
         }
         if (overlaps(body, e.body as Phaser.Physics.Arcade.Body)) this.damagePlayer();
       }
 
+      if (status !== 'playing') return;
+
+      for (const beam of this.beams) {
+        if (this.now >= beam.ends) { beam.visual.destroy(); continue; }
+        const active = this.now >= beam.starts;
+        beam.visual.setSize(this.encounter.right - this.encounter.left, active ? beam.height : 3)
+          .setFillStyle(active ? 0xe3c5ff : 0xf6bb85, active ? 0.9 : 0.45 + Math.sin(this.now / 75) * 0.25);
+        if (active && body.right > this.encounter.left && body.left < this.encounter.right && body.bottom > beam.y - beam.height / 2 && body.top < beam.y + beam.height / 2) this.damagePlayer();
+      }
+      this.beams = this.beams.filter(beam => beam.visual.active);
       if (status !== 'playing') return;
 
       for (const strike of this.strikes) {
@@ -694,7 +812,7 @@ export function bootGame(callbacks: Callbacks) {
           if (this.now >= shot.expires) { this.explode(p.x, p.y); p.destroy(); }
           continue;
         }
-        if (this.now >= shot.expires || p.x < 0 || p.x > LEVEL_WIDTH || p.y < -20 || p.y > 555) { p.destroy(); continue; }
+        if (this.now >= shot.expires || p.x < 0 || p.x > this.levelWidth || p.y < -20 || p.y > 555) { p.destroy(); continue; }
         if (shot.owner === 'player') {
           for (const enemy of this.enemies) {
             if (enemy.sprite.active && enemy.hp > 0 && overlaps(p.body as Phaser.Physics.Arcade.Body, enemy.sprite.body as Phaser.Physics.Arcade.Body)) {

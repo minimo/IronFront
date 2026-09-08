@@ -1,7 +1,7 @@
 import './style.css';
 import { bootGame, type GameStatus } from './game';
 import type { Difficulty } from './rules';
-import { STAGES, type StageId } from './stages';
+import { STAGES, nextStageId, type StageId } from './stages';
 
 const icon = (name: string) => ({
   sound: '<path d="M11 5 6 9H3v6h3l5 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
@@ -23,7 +23,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
         <div id="game" aria-label="横スクロール2Dアクションゲーム"></div>
         <div class="hud" id="hud"><div class="hud-health"><span class="hud-label">1P / VIPER</span><div id="health">▰ ▰ ▰ ▰ ▰</div></div><div class="hud-weapon"><span class="hud-label" id="weapon">ASSAULT RIFLE</span><strong id="ammo">∞</strong><span class="grenade-count">GRENADE <b id="grenades">06</b></span></div><div class="hud-score"><span class="hud-label">SCORE</span><strong id="score">000000</strong></div></div>
         <div class="boss-hud" id="boss-hud" hidden><span id="boss-name">ARMORED UNIT / GOLIATH</span><div><i id="boss-health"></i></div></div>
-        <div class="overlay" id="overlay"><div class="start-content" id="menu-content"><div class="classified"><span></span> BEHIND ENEMY LINES</div><div class="game-title">IRON<br><span>FRONT</span><i id="title-stage">01</i></div><p class="tagline">敵地を突破し、鋼鉄の巨兵を撃破せよ。</p><div class="stage-select"><label for="mission-select">MISSION SELECT</label><select id="mission-select" aria-label="ステージ選択"><option value="1">01 / IRON HARBOR</option><option value="2">02 / EMBER FOUNDRY</option></select></div><div class="start-actions"><button class="primary" id="start">出撃する ${svg('arrow')}</button><select id="difficulty" aria-label="難易度"><option value="normal">NORMAL</option><option value="easy">EASY</option></select></div><div class="start-hint"><kbd>ENTER / × / A</kbd> TO DEPLOY <span>HEADPHONES RECOMMENDED</span></div></div><div class="overlay-caption">RUN. GUN. SURVIVE.</div></div>
+        <div class="overlay" id="overlay"><div class="start-content" id="menu-content"><div class="classified"><span></span> BEHIND ENEMY LINES</div><div class="game-title">IRON<br><span>FRONT</span><i id="title-stage">01</i></div><p class="tagline">敵地を突破し、鋼鉄の巨兵を撃破せよ。</p><div class="stage-select"><label for="mission-select">MISSION SELECT</label><select id="mission-select" aria-label="ステージ選択"><option value="1">01 / IRON HARBOR</option><option value="2">02 / EMBER FOUNDRY</option><option value="3">03 / FROST CITADEL</option><option value="4">04 / NEMESIS CORE — FINAL</option></select></div><div class="start-actions"><button class="primary" id="start">出撃する ${svg('arrow')}</button><select id="difficulty" aria-label="難易度"><option value="normal">NORMAL</option><option value="easy">EASY</option></select></div><div class="start-hint"><kbd>ENTER / × / A</kbd> TO DEPLOY <span>HEADPHONES RECOMMENDED</span></div></div><div class="overlay-caption">RUN. GUN. SURVIVE.</div></div>
         <div id="message" class="game-message" role="status"></div>
         <div class="touch-controls" aria-label="タッチ操作"><div><button data-control="left" aria-label="左移動">◀</button><button data-control="right" aria-label="右移動">▶</button><button data-control="up" aria-label="上を狙う">↑</button><button data-control="down" aria-label="しゃがむ・長押しまたは2回押しで伏せる" title="長押し、または素早く2回押すと伏せ。下＋左右で匍匐移動">↓</button></div><div><button data-control="grenade" aria-label="手榴弾">G</button><button data-control="jump" aria-label="ジャンプ">↥</button><button data-control="fire" aria-label="射撃" class="touch-fire">FIRE</button></div></div>
       </div>
@@ -48,8 +48,8 @@ function showStage(stageId: StageId) {
   $('operation-name').textContent = stage.name;
   $('mission-number').textContent = `MISSION 0${stageId}`;
   $('mission-subtitle').textContent = stage.subtitle;
-  $('field-note').innerHTML = stageId === 1 ? '補給物資を回収して武装を強化。<br>敵の砲撃はジャンプでかわせ。' : '四脚機械にはしゃがみ撃ち。飛行機械は上を狙え。<br>雷撃の予告が出たら、光る床から離れろ。';
-  $('boss-name').textContent = `${stageId === 1 ? 'ARMORED' : 'REACTOR'} UNIT / ${stage.bossName}`;
+  $('field-note').innerHTML = stageId === 4 ? '３体の中ボスを倒し、中枢へ。戦闘後の補給を回収。<br>最終ボスは拡散弾・曲射砲・上下レーザーを使用。' : stageId === 1 ? '補給物資を回収して武装を強化。<br>敵の砲撃はジャンプでかわせ。' : stageId === 3 ? '曲射砲は移動して回避。高速飛行機を迎撃せよ。<br>低いレーザーはジャンプ、高いレーザーはしゃがめ。' : '四脚機械にはしゃがみ撃ち。飛行機械は上を狙え。<br>雷撃の予告が出たら、光る床から離れろ。';
+  $('boss-name').textContent = `${stageId === 1 ? 'ARMORED' : stageId === 2 ? 'REACTOR' : 'SIEGE'} UNIT / ${stage.bossName}`;
   if ($('title-stage')) $('title-stage').textContent = `0${stageId}`;
 }
 function confirmResult() {
@@ -85,6 +85,8 @@ const game = bootGame({
     $('ammo').textContent = data.ammo > 0 ? String(data.ammo) : '∞';
     $('progress').style.width = `${data.progress}%`;
     $('progress-text').textContent = `SECTOR ${data.progress >= 85 ? '03' : data.progress > 40 ? '02' : '01'} — ${String(data.progress).padStart(2, '0')}%`;
+    $('boss-name').textContent = data.bossTitle;
+    if (data.stage === 4) $('progress-text').textContent = `GATE 0${data.encounter} / 04 — ${String(data.progress).padStart(2, '0')}%`;
     $('boss-hud').hidden = data.bossHealth === null;
     $('boss-health').style.width = `${data.bossHealth ?? 0}%`;
   },
@@ -105,9 +107,10 @@ const game = bootGame({
     } else {
       const won = next === 'won' || next === 'cleared';
       const cleared = next === 'cleared';
+      const following = nextStageId(currentStage);
       if (score > bestScore()) { try { localStorage.setItem('iron-front-best', String(score)); } catch { /* Private mode. */ } }
       $('best').textContent = `PERSONAL BEST  ${String(bestScore()).padStart(6, '0')}`;
-      $('menu-content').innerHTML = `<div class="classified">${won ? 'OBJECTIVE SECURED' : 'CONNECTION TERMINATED'}</div><h2 class="result-title">${won ? (cleared ? 'STAGE 01<br><em>COMPLETE</em>' : 'ALL MISSIONS<br><em>COMPLETE</em>') : 'MISSION<br><em>FAILED</em>'}</h2><p class="tagline">${cleared ? '港湾基地を制圧。補給を受け、灼熱の兵器工廠へ。' : won ? 'OVERSEERの破壊を確認。兵器工廠の制圧に成功。' : '戦いはまだ終わらない。再出撃しよう。'}</p><div class="result-stats"><div><small>SCORE</small><strong>${String(score).padStart(6, '0')}</strong></div><div><small>ELIMINATED</small><strong>${kills}</strong></div><div><small>TIME</small><strong>${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}</strong></div></div><button class="primary" id="retry">${cleared ? "ステージ２へ進む" : "もう一度出撃する"} →</button><button class="secondary" id="back-to-start">ステージ１から出撃する</button>`;
+      $('menu-content').innerHTML = `<div class="classified">${won ? 'OBJECTIVE SECURED' : 'CONNECTION TERMINATED'}</div><h2 class="result-title">${won ? (cleared ? `STAGE 0${currentStage}<br><em>COMPLETE</em>` : 'ALL MISSIONS<br><em>COMPLETE</em>') : 'MISSION<br><em>FAILED</em>'}</h2><p class="tagline">${cleared ? `${STAGES[currentStage].bossName}の破壊を確認。補給を受け、${following ? STAGES[following].subtitle : '次の作戦'}へ。` : won ? 'NEMESISの停止を確認。敵中枢を破壊、全作戦完了。' : '戦いはまだ終わらない。再出撃しよう。'}</p><div class="result-stats"><div><small>SCORE</small><strong>${String(score).padStart(6, '0')}</strong></div><div><small>ELIMINATED</small><strong>${kills}</strong></div><div><small>TIME</small><strong>${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}</strong></div></div><button class="primary" id="retry">${cleared ? `ステージ${following}へ進む` : "もう一度出撃する"} →</button><button class="secondary" id="back-to-start">ステージ１から出撃する</button>`;
       $('retry').onclick = confirmResult;
       $('back-to-start').onclick = () => game.start(difficulty, 1);
     }
@@ -118,7 +121,7 @@ $('start').onclick = () => { if (state !== 'loading') { difficulty = ($('difficu
 $('mission-select').onchange = () => {
   showStage(Number(($('mission-select') as HTMLSelectElement).value) as StageId);
   game.previewStage(currentStage);
-  document.querySelector('.tagline')!.textContent = currentStage === 1 ? '敵地を突破し、鋼鉄の巨兵を撃破せよ。' : '兵器工廠に潜入し、浮遊要塞OVERSEERを破壊せよ。';
+  document.querySelector('.tagline')!.textContent = currentStage === 1 ? '敵地を突破し、鋼鉄の巨兵を撃破せよ。' : currentStage === 2 ? '兵器工廠に潜入し、浮遊要塞OVERSEERを破壊せよ。' : currentStage === 3 ? '雪嶺の通信要塞へ。重装甲兵器BASTIONを撃破せよ。' : '３体の守護兵器を突破し、敵中枢NEMESISを破壊せよ。';
 };
 $('pause').onclick = () => game.pause();
 $('sound').onclick = () => { const enabled = game.toggleSound(); $('sound').setAttribute('aria-pressed', String(enabled)); $('sound').querySelector('span')!.textContent = enabled ? 'SOUND ON' : 'SOUND OFF'; };
